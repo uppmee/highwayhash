@@ -117,6 +117,7 @@ bin/highwayhash_test: $(HIGHWAYHASH_TEST_OBJS)
 bin/benchmark: obj/benchmark.o $(HIGHWAYHASH_TEST_OBJS)
 bin/benchmark: $(SIP_OBJS) $(HIGHWAYHASH_OBJS)
 bin/vector_test: $(VECTOR_TEST_OBJS)
+bin/sip_hash_test: obj/scalar_sip_tree_hash.o
 
 clean:
 	[ ! -d obj ] || $(RM) -r -- obj/
