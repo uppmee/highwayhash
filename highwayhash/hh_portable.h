@@ -70,7 +70,7 @@ class HHStatePortable {
     for (int lane = 0; lane < kNumLanes; ++lane) {
       v0[lane] += mod32_pair;
     }
-    Rotate32By(reinterpret_cast<uint32_t*>(&v1), size_mod32);
+    Rotate32By(&v1, size_mod32);
 
     const size_t size_mod4 = size_mod32 & 3;
     const char* remainder = bytes + (size_mod32 & ~3);
@@ -236,10 +236,25 @@ class HHStatePortable {
     }
   }
 
-  static HH_INLINE void Rotate32By(uint32_t* halves, const uint64_t count) {
-    for (int i = 0; i < 2 * kNumLanes; ++i) {
-      const uint32_t x = halves[i];
-      halves[i] = (x << count) | (x >> (32 - count));
+  // Rotates each 32-bit half of every 64-bit lane left by "count" bits.
+  // This must operate on the lane values rather than through a uint32_t*
+  // alias of the uint64_t lanes: the latter violates strict aliasing, and
+  // optimizing compilers may (and GCC at -O3 does) keep the pre-rotation
+  // lane values, producing a different hash than the other targets for
+  // inputs longer than one packet with a nonzero remainder.
+  static HH_INLINE void Rotate32By(Lanes* HH_RESTRICT lanes,
+                                   const uint64_t count) {
+    const uint64_t shift = count & 31;
+    if (shift == 0) {
+      return;
+    }
+    for (int i = 0; i < kNumLanes; ++i) {
+      const uint64_t lane = (*lanes)[i];
+      const uint32_t lo = static_cast<uint32_t>(lane);
+      const uint32_t hi = static_cast<uint32_t>(lane >> 32);
+      const uint32_t rotated_lo = (lo << shift) | (lo >> (32 - shift));
+      const uint32_t rotated_hi = (hi << shift) | (hi >> (32 - shift));
+      (*lanes)[i] = rotated_lo | (static_cast<uint64_t>(rotated_hi) << 32);
     }
   }
 
