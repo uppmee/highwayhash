@@ -18,6 +18,7 @@
 #include <cstring>  // memcpy
 
 #include "highwayhash/compiler_specific.h"
+#include "highwayhash/endianess.h"
 #include "highwayhash/sip_hash.h"
 
 namespace highwayhash {
@@ -34,6 +35,17 @@ namespace {
 const int kNumLanes = 4;
 using Lanes = HH_U64[kNumLanes];
 const int kPacketSize = sizeof(Lanes);
+
+// Loads a little-endian 64-bit lane from possibly unaligned bytes. The
+// input is not required to be aligned (as with SipTreeHash), so it must
+// not be dereferenced through an HH_U64 pointer, and the byte order must
+// not depend on the host so the result matches the AVX2 implementation
+// on big-endian machines as well.
+HH_INLINE HH_U64 Load64LE(const char* bytes) {
+  HH_U64 lane;
+  memcpy(&lane, bytes, sizeof(lane));
+  return host_from_le64(lane);
+}
 
 template <int kUpdateRounds, int kFinalizeRounds>
 class ScalarSipTreeHashState {
@@ -115,10 +127,9 @@ HH_U64 ScalarSipTreeHashT(const Lanes& key, const char* bytes,
   // Hash entire 32-byte packets.
   const size_t remainder = size & (kPacketSize - 1);
   const size_t truncated_size = size - remainder;
-  const HH_U64* packets = reinterpret_cast<const HH_U64*>(bytes);
-  for (size_t i = 0; i < truncated_size / kPacketSize; ++i) {
+  for (int i = 0; i < truncated_size; i += kPacketSize) {
     for (int lane = 0; lane < kNumLanes; ++lane) {
-      const HH_U64 packet = *packets++;
+      const HH_U64 packet = Load64LE(bytes + i + lane * sizeof(HH_U64));
       state[lane].Update(packet);
     }
   }
@@ -134,10 +145,10 @@ HH_U64 ScalarSipTreeHashT(const Lanes& key, const char* bytes,
 
   char final_packet[kPacketSize] = {0};
   memcpy(final_packet, bytes + truncated_size, remainder - remainder_mod4);
+  packet4 = host_from_le32(packet4);
   memcpy(final_packet + kPacketSize - 4, &packet4, sizeof(packet4));
-  packets = reinterpret_cast<const HH_U64*>(final_packet);
   for (int lane = 0; lane < kNumLanes; ++lane) {
-    state[lane].Update(packets[lane]);
+    state[lane].Update(Load64LE(final_packet + lane * sizeof(HH_U64)));
   }
 
   // Store the resulting hashes.
