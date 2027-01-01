@@ -15,6 +15,7 @@
 #include "highwayhash/sip_hash.h"
 
 #include <cassert>
+#include <cstring>
 #include <numeric>
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,8 +75,66 @@ void VerifySipHash() {
   }
 }
 
+// The scalar tree hash must accept unaligned input (like SipTreeHash) and
+// return the same result as for the same bytes at an aligned address. This
+// also exercises the final-packet path at every remainder length. Run under
+// UBSan to catch misaligned loads, which are otherwise silent on x86.
+void VerifyScalarSipTreeHashUnaligned() {
+  const HH_U64 key[4] = {0x0706050403020100ULL, 0x0F0E0D0C0B0A0908ULL,
+                         0x1716151413121110ULL, 0x1F1E1D1C1B1A1918ULL};
+  char storage[256];
+  for (int i = 0; i < 256; ++i) {
+    storage[i] = static_cast<char>(i * 37 + 11);
+  }
+  for (int offset = 0; offset < 8; ++offset) {
+    for (int size = 0; size <= 130; ++size) {
+      char aligned[130];
+      memcpy(aligned, storage + offset, size);
+      const HH_U64 expected = ScalarSipTreeHash(key, aligned, size);
+      const HH_U64 actual = ScalarSipTreeHash(key, storage + offset, size);
+      const HH_U64 expected13 = ScalarSipTreeHash13(key, aligned, size);
+      const HH_U64 actual13 = ScalarSipTreeHash13(key, storage + offset, size);
+      if (actual != expected || actual13 != expected13) {
+        printf("ScalarSipTreeHash mismatch at offset %d length %d\n", offset,
+               size);
+        abort();
+      }
+    }
+  }
+}
+
+struct CaptureState {
+  static const size_t kPacketSize = 32;
+  char packet[32];
+  void Update(const char* bytes) { memcpy(packet, bytes, sizeof(packet)); }
+};
+
+// Bytes >= 0x80 in the final 1..3 bytes must not sign-extend into the
+// neighbouring bytes of the padded final packet (including its length
+// byte) on platforms where char is signed.
+void VerifyPaddedUpdate() {
+  const char remaining[5] = {static_cast<char>(0x80), static_cast<char>(0xFF),
+                             0x01, 0x02, static_cast<char>(0x83)};
+  CaptureState state;
+  memset(state.packet, 0, sizeof(state.packet));
+  PaddedUpdate<CaptureState>(261, remaining, 5, &state);
+  const unsigned char expected[4] = {0x83, 0x83, 0x83, 0x05};
+  if (memcmp(state.packet + 28, expected, sizeof(expected)) != 0) {
+    printf("PaddedUpdate mismatch: %02x %02x %02x %02x\n",
+           static_cast<unsigned char>(state.packet[28]),
+           static_cast<unsigned char>(state.packet[29]),
+           static_cast<unsigned char>(state.packet[30]),
+           static_cast<unsigned char>(state.packet[31]));
+      abort();
+  }
+}
+
 #ifdef HH_GOOGLETEST
 TEST(SipHashTest, OutputMatchesExpectations) { VerifySipHash(); }
+TEST(SipHashTest, ScalarTreeHashUnaligned) {
+  VerifyScalarSipTreeHashUnaligned();
+}
+TEST(SipHashTest, PaddedUpdateHighBytes) { VerifyPaddedUpdate(); }
 
 namespace bm {
 /* Run with:
@@ -142,6 +201,8 @@ BENCHMARK(BM<SipTreeHasher>)->Apply(Args);
 #ifndef HH_GOOGLETEST
 int main(int argc, char* argv[]) {
   highwayhash::VerifySipHash();
+  highwayhash::VerifyScalarSipTreeHashUnaligned();
+  highwayhash::VerifyPaddedUpdate();
   printf("VerifySipHash succeeded.\n");
   return 0;
 }
